@@ -5,10 +5,15 @@ import {
   Brain, Sparkles, ChevronRight, GraduationCap, Trophy,
   ShieldCheck, Zap, BookOpen, Home, BarChart3, Award,
   Clock3, Activity, LogOut, Settings, Menu, X, Plus,
-  CircleHelp, RefreshCw
+  CircleHelp, RefreshCw, Trash2, Save, Send, ArrowLeft, Pencil
 } from "lucide-react";
 
 import { supabase, isSupabaseConfigured } from "./lib/supabase";
+
+const builderInput = { width: "100%", boxSizing: "border-box", padding: "12px 14px", borderRadius: 10,
+  border: "1px solid rgba(167,139,250,.25)", background: "#11101e", color: "#f8fafc", font: "inherit" };
+const builderLabel = { display: "grid", gap: 8, color: "#c4b5fd", fontSize: 13, fontWeight: 600 };
+const builderCard = { background: "#171525", border: "1px solid rgba(167,139,250,.18)", borderRadius: 16, padding: 22 };
 
 export default function App() {
   const [user, setUser] = useState(null);
@@ -27,6 +32,119 @@ export default function App() {
     email: "",
     password: ""
   });
+
+  // TEACHER QUIZ BUILDER
+  const blankQuestion = () => ({
+    id: crypto.randomUUID(), prompt: "", options: ["", "", "", ""],
+    correctIndex: 0, points: 1, explanation: ""
+  });
+  const [quizForm, setQuizForm] = useState({
+    title: "", subject: "", description: "", duration_minutes: 30,
+    starts_at: "", ends_at: "", max_attempts: 1, shuffle_questions: false
+  });
+  const [questions, setQuestions] = useState([blankQuestion()]);
+  const [builderBusy, setBuilderBusy] = useState(false);
+  const [builderError, setBuilderError] = useState("");
+  const [builderMessage, setBuilderMessage] = useState("");
+  const totalPoints = questions.reduce((sum, q) => sum + (Number(q.points) || 0), 0);
+
+  function resetBuilder() {
+    setQuizForm({ title: "", subject: "", description: "", duration_minutes: 30,
+      starts_at: "", ends_at: "", max_attempts: 1, shuffle_questions: false });
+    setQuestions([blankQuestion()]);
+    setBuilderError("");
+    setBuilderMessage("");
+  }
+
+  function updateQuestion(id, field, value) {
+    setQuestions(current => current.map(q => q.id === id ? { ...q, [field]: value } : q));
+  }
+
+  function updateOption(id, index, value) {
+    setQuestions(current => current.map(q => {
+      if (q.id !== id) return q;
+      const options = [...q.options];
+      options[index] = value;
+      return { ...q, options };
+    }));
+  }
+
+  function validateBuilder() {
+    if (!quizForm.title.trim()) return "Enter a quiz title.";
+    if (!quizForm.subject.trim()) return "Enter a subject.";
+    if (Number(quizForm.duration_minutes) < 1) return "Duration must be at least 1 minute.";
+    if (Number(quizForm.max_attempts) < 1) return "Maximum attempts must be at least 1.";
+    for (let i = 0; i < questions.length; i++) {
+      const q = questions[i];
+      if (!q.prompt.trim()) return `Enter the text for Question ${i + 1}.`;
+      if (q.options.some(option => !option.trim())) return `Fill all four options for Question ${i + 1}.`;
+      if (new Set(q.options.map(option => option.trim())).size !== 4) return `Question ${i + 1} needs four different options.`;
+      if (Number(q.points) < 1) return `Question ${i + 1} must have at least 1 mark.`;
+    }
+    if (quizForm.starts_at && quizForm.ends_at && new Date(quizForm.ends_at) <= new Date(quizForm.starts_at)) {
+      return "The end date must be later than the start date.";
+    }
+    return "";
+  }
+
+  async function saveQuiz(status) {
+    setBuilderError("");
+    setBuilderMessage("");
+    const validation = validateBuilder();
+    if (validation) { setBuilderError(validation); return; }
+    if (role !== "teacher") { setBuilderError("Only teachers can create quizzes."); return; }
+    setBuilderBusy(true);
+    let createdQuizId = null;
+    try {
+      const { data: quiz, error: quizError } = await supabase.from("quizzes").insert({
+        teacher_id: user.id,
+        title: quizForm.title.trim(),
+        subject: quizForm.subject.trim(),
+        description: quizForm.description.trim() || null,
+        duration_minutes: Number(quizForm.duration_minutes),
+        total_points: totalPoints,
+        status,
+        starts_at: quizForm.starts_at ? new Date(quizForm.starts_at).toISOString() : null,
+        ends_at: quizForm.ends_at ? new Date(quizForm.ends_at).toISOString() : null,
+        max_attempts: Number(quizForm.max_attempts),
+        shuffle_questions: quizForm.shuffle_questions
+      }).select("id").single();
+      if (quizError) throw quizError;
+      createdQuizId = quiz.id;
+
+      const rows = questions.map((q, index) => ({
+        quiz_id: quiz.id, prompt: q.prompt.trim(), question_type: "mcq",
+        options: q.options.map(option => option.trim()),
+        points: Number(q.points), position: index + 1
+      }));
+      const { data: savedQuestions, error: questionError } = await supabase
+        .from("questions").insert(rows).select("id, position");
+      if (questionError) throw questionError;
+
+      const answerRows = savedQuestions.map(saved => {
+        const source = questions[saved.position - 1];
+        return {
+          question_id: saved.id,
+          correct_option: source.options[source.correctIndex].trim(),
+          explanation: source.explanation.trim() || null
+        };
+      });
+      const { error: answerError } = await supabase.from("quiz_answer_keys").insert(answerRows);
+      if (answerError) throw answerError;
+
+      setBuilderMessage(status === "published" ? "Quiz published successfully." : "Quiz saved as draft.");
+      await fetchQuizzes();
+      resetBuilder();
+      setPage("My Quizzes");
+    } catch (err) {
+      console.error(err);
+      setBuilderError(createdQuizId
+        ? `Quiz was created but a later save step failed: ${err.message}. Check My Quizzes before retrying.`
+        : (err.message || "Could not save the quiz."));
+    } finally {
+      setBuilderBusy(false);
+    }
+  }
 
   // LOAD AND VERIFY USER PROFILE
   async function loadProfile(authUser) {
@@ -96,26 +214,25 @@ export default function App() {
   }, []);
 
   // LOAD QUIZZES FROM SUPABASE
-  useEffect(() => {
+  async function fetchQuizzes() {
     if (!user) return;
+    let query = supabase
+      .from("quizzes")
+      .select("id, title, subject, description, duration_minutes, total_points, status, created_at")
+      .order("created_at", { ascending: false });
 
-    async function fetchQuizzes() {
-      const query = supabase
-        .from("quizzes")
-        .select("id, title, subject, description, duration_minutes, status")
-        .order("created_at", { ascending: false });
+    if (role === "student") query = query.eq("status", "published");
+    else query = query.eq("teacher_id", user.id);
 
-      if (role === "student") {
-        query.eq("status", "published");
-      } else {
-        query.eq("teacher_id", user.id);
-      }
-
-      const { data, error } = await query;
-
-      if (!error) setQuizzes(data || []);
+    const { data, error } = await query;
+    if (error) {
+      console.error("Could not load quizzes:", error.message);
+      return;
     }
+    setQuizzes(data || []);
+  }
 
+  useEffect(() => {
     fetchQuizzes();
   }, [user, role]);
 
@@ -628,7 +745,7 @@ export default function App() {
                 {role === "teacher" && (
                   <button
                     className="btn-primary small"
-                    onClick={() => setPage("Create Quiz")}
+                    onClick={() => { resetBuilder(); setPage("Create Quiz"); }}
                   >
                     <Plus size={16} /> Create quiz
                   </button>
@@ -641,11 +758,40 @@ export default function App() {
                   <h3>Leaderboard coming soon!</h3>
                   <p>Student rankings will appear here once quiz results are available.</p>
                 </div>
-              ) : page === "Create Quiz" ? (
-                <div className="empty-state">
-                  <Sparkles size={32} />
-                  <h3>Quiz builder coming next!</h3>
-                  <p>We'll build the complete teacher quiz creation system next.</p>
+              ) : page === "Create Quiz" && role === "teacher" ? (
+                <div style={{ display: "grid", gap: 18, maxWidth: 1000 }}>
+                  <button className="btn-outline" onClick={() => setPage("Overview")}><ArrowLeft size={16} /> Back to dashboard</button>
+                  <section style={builderCard}>
+                    <h2 style={{ marginTop: 0 }}>Create a quiz</h2>
+                    <p style={{ color: "#a5a0b8" }}>Set quiz details, timing and attempt rules.</p>
+                    <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(210px,1fr))", gap: 14 }}>
+                      <label style={builderLabel}>Quiz title *<input style={builderInput} value={quizForm.title} onChange={e => setQuizForm({ ...quizForm, title: e.target.value })} placeholder="e.g. Data Structures Unit 1" /></label>
+                      <label style={builderLabel}>Subject *<input style={builderInput} value={quizForm.subject} onChange={e => setQuizForm({ ...quizForm, subject: e.target.value })} placeholder="e.g. Computer Science" /></label>
+                      <label style={builderLabel}>Duration (minutes) *<input style={builderInput} type="number" min="1" value={quizForm.duration_minutes} onChange={e => setQuizForm({ ...quizForm, duration_minutes: e.target.value })} /></label>
+                      <label style={builderLabel}>Maximum attempts *<input style={builderInput} type="number" min="1" value={quizForm.max_attempts} onChange={e => setQuizForm({ ...quizForm, max_attempts: e.target.value })} /></label>
+                      <label style={builderLabel}>Starts at (optional)<input style={builderInput} type="datetime-local" value={quizForm.starts_at} onChange={e => setQuizForm({ ...quizForm, starts_at: e.target.value })} /></label>
+                      <label style={builderLabel}>Ends at (optional)<input style={builderInput} type="datetime-local" value={quizForm.ends_at} onChange={e => setQuizForm({ ...quizForm, ends_at: e.target.value })} /></label>
+                    </div>
+                    <label style={{ ...builderLabel, marginTop: 14 }}>Description<textarea style={{ ...builderInput, minHeight: 80 }} value={quizForm.description} onChange={e => setQuizForm({ ...quizForm, description: e.target.value })} placeholder="What should students know about this quiz?" /></label>
+                    <label style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 14, color: "#ddd6fe" }}><input type="checkbox" checked={quizForm.shuffle_questions} onChange={e => setQuizForm({ ...quizForm, shuffle_questions: e.target.checked })} /> Shuffle question order</label>
+                  </section>
+
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}><div><h2 style={{ margin: 0 }}>Questions</h2><p style={{ color: "#a5a0b8" }}>Four options per question. Select the correct answer.</p></div><strong style={{ color: "#c4b5fd" }}>{questions.length} questions · {totalPoints} marks</strong></div>
+                  {questions.map((q, index) => (
+                    <section key={q.id} style={builderCard}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 14 }}><h3 style={{ margin: 0 }}>Question {index + 1}</h3><button className="btn-outline" disabled={questions.length === 1} onClick={() => setQuestions(current => current.filter(item => item.id !== q.id))}><Trash2 size={15} /> Remove</button></div>
+                      <label style={builderLabel}>Question text *<textarea style={{ ...builderInput, minHeight: 75 }} value={q.prompt} onChange={e => updateQuestion(q.id, "prompt", e.target.value)} placeholder="Type your question..." /></label>
+                      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(220px,1fr))", gap: 12, marginTop: 14 }}>
+                        {q.options.map((option, optionIndex) => <label key={optionIndex} style={{ ...builderLabel, color: "#ddd6fe" }}><span><input type="radio" name={`correct-${q.id}`} checked={q.correctIndex === optionIndex} onChange={() => updateQuestion(q.id, "correctIndex", optionIndex)} /> Option {String.fromCharCode(65 + optionIndex)} {q.correctIndex === optionIndex ? "(correct)" : ""}</span><input style={builderInput} value={option} onChange={e => updateOption(q.id, optionIndex, e.target.value)} placeholder={`Option ${String.fromCharCode(65 + optionIndex)}`} /></label>)}
+                      </div>
+                      <div style={{ display: "grid", gridTemplateColumns: "minmax(120px,180px) 1fr", gap: 12, marginTop: 14 }}><label style={builderLabel}>Marks *<input style={builderInput} type="number" min="1" value={q.points} onChange={e => updateQuestion(q.id, "points", e.target.value)} /></label><label style={builderLabel}>Explanation (optional)<input style={builderInput} value={q.explanation} onChange={e => updateQuestion(q.id, "explanation", e.target.value)} placeholder="Why is this answer correct?" /></label></div>
+                    </section>
+                  ))}
+                  <button className="btn-outline" onClick={() => setQuestions(current => [...current, blankQuestion()])}><Plus size={16} /> Add another question</button>
+                  <section style={{ ...builderCard, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}><div><small style={{ color: "#a5a0b8" }}>TOTAL MARKS</small><h2 style={{ margin: 0, color: "#c4b5fd" }}>{totalPoints}</h2></div><div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}><button className="btn-outline" disabled={builderBusy} onClick={() => saveQuiz("draft")}><Save size={16} /> Save draft</button><button className="btn-primary" disabled={builderBusy} onClick={() => saveQuiz("published")}><Send size={16} /> {builderBusy ? "Saving..." : "Publish quiz"}</button></div></section>
+                  {builderError && <p className="auth-error" role="alert">{builderError}</p>}
+                  {builderMessage && <p className="auth-success" role="status">{builderMessage}</p>}
+                  <small style={{ color: "#9993ad" }}>Correct answers are stored separately in the teacher-only answer-key table.</small>
                 </div>
               ) : page === "Analytics" || page === "Achievements" ? (
                 <div className="empty-state">

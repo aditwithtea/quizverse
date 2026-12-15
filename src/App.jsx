@@ -48,6 +48,14 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [quizzes, setQuizzes] = useState([]);
   const [selectedQuiz, setSelectedQuiz] = useState(null);
+  const [activeAttempt, setActiveAttempt] = useState(null);
+  const [attemptQuestions, setAttemptQuestions] = useState([]);
+  const [answers, setAnswers] = useState({});
+  const [remainingSeconds, setRemainingSeconds] = useState(0);
+  const [attemptBusy, setAttemptBusy] = useState(false);
+  const [attemptError, setAttemptError] = useState("");
+  const [attemptResult, setAttemptResult] = useState(null);
+  const [violationCount, setViolationCount] = useState(0);
   const [form, setForm] = useState({
     name: "",
     email: "",
@@ -482,6 +490,112 @@ export default function App() {
     setShowAuth(true);
     setError("");
     setMessage("");
+  }
+
+  // EXAMINATION SYSTEM
+  async function logProctorEvent(eventType, details = {}, attemptId = activeAttempt?.attempt_id) {
+    if (!attemptId || !supabase) return;
+    const { error } = await supabase.from("proctoring_logs").insert({
+      attempt_id: attemptId,
+      event_type: eventType,
+      details
+    });
+    if (error) console.warn("Proctoring event could not be saved:", error.message);
+  }
+
+  async function startQuizAttempt() {
+    if (!selectedQuiz || role !== "student" || attemptBusy) return;
+    setAttemptBusy(true);
+    setAttemptError("");
+    setMessage("");
+    setAnswers({});
+    setAttemptResult(null);
+    try {
+      const { data, error } = await supabase.rpc("start_quiz_attempt", {
+        p_quiz_id: selectedQuiz.id
+      });
+      if (error) throw error;
+      const payload = Array.isArray(data) ? data[0] : data;
+      if (!payload?.attempt_id) {
+        throw new Error("The server did not return an attempt ID. Check the start_quiz_attempt function.");
+      }
+      const qs = Array.isArray(payload.questions) ? payload.questions : [];
+      if (!qs.length) throw new Error("This quiz has no available questions yet.");
+      setActiveAttempt(payload);
+      setAttemptQuestions(qs);
+      const startedAt = payload.started_at ? new Date(payload.started_at).getTime() : Date.now();
+      const duration = Number(payload.duration_minutes || selectedQuiz.duration_minutes || 1) * 60;
+      setRemainingSeconds(Math.max(0, Math.ceil((startedAt + duration * 1000 - Date.now()) / 1000)));
+      setViolationCount(0);
+      setPage("Quiz Attempt");
+      await logProctorEvent("attempt_started", { quiz_id: selectedQuiz.id }, payload.attempt_id);
+    } catch (err) {
+      setAttemptError(err.message || "Could not start this quiz.");
+    } finally {
+      setAttemptBusy(false);
+    }
+  }
+
+  async function submitQuizAttempt(autoSubmitted = false) {
+    if (!activeAttempt?.attempt_id || attemptBusy || attemptResult) return;
+    setAttemptBusy(true);
+    setAttemptError("");
+    try {
+      const answerRows = attemptQuestions.map(question => ({
+        question_id: question.id || question.question_id,
+        selected_option: answers[question.id || question.question_id] || ""
+      }));
+      const { data, error } = await supabase.rpc("submit_quiz_attempt", {
+        p_attempt_id: activeAttempt.attempt_id,
+        p_answers: answerRows
+      });
+      if (error) throw error;
+      const result = Array.isArray(data) ? data[0] : data;
+      setAttemptResult(result);
+      setPage("Quiz Result");
+      if (autoSubmitted) setMessage("Time is up. Your quiz was submitted automatically.");
+      else setMessage("Your quiz has been submitted successfully.");
+    } catch (err) {
+      setAttemptError(err.message || "Could not submit your quiz. Please try again.");
+    } finally {
+      setAttemptBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    if (page !== "Quiz Attempt" || !activeAttempt || attemptResult) return;
+    const timer = window.setInterval(() => {
+      const startedAt = activeAttempt.started_at ? new Date(activeAttempt.started_at).getTime() : Date.now();
+      const duration = Number(activeAttempt.duration_minutes || selectedQuiz?.duration_minutes || 1) * 60;
+      const next = Math.max(0, Math.ceil((startedAt + duration * 1000 - Date.now()) / 1000));
+      setRemainingSeconds(next);
+      if (next <= 0) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [page, activeAttempt, attemptResult, selectedQuiz]);
+
+  useEffect(() => {
+    if (page === "Quiz Attempt" && remainingSeconds === 0 && activeAttempt && !attemptResult && !attemptBusy) {
+      submitQuizAttempt(true);
+    }
+  }, [remainingSeconds, page, activeAttempt, attemptResult, attemptBusy]);
+
+  useEffect(() => {
+    if (page !== "Quiz Attempt" || !activeAttempt) return;
+    const handleVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        setViolationCount(count => count + 1);
+        logProctorEvent("tab_hidden", { message: "The quiz tab became hidden." });
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => document.removeEventListener("visibilitychange", handleVisibility);
+  }, [page, activeAttempt]);
+
+  function formatTime(seconds) {
+    const mins = Math.floor(seconds / 60).toString().padStart(2, "0");
+    const secs = (seconds % 60).toString().padStart(2, "0");
+    return `${mins}:${secs}`;
   }
 
   // OPEN SELECTED QUIZ
@@ -987,6 +1101,67 @@ export default function App() {
                   </p>
                 </div>
 
+              /* ACTIVE QUIZ ATTEMPT */
+              ) : page === "Quiz Attempt" && activeAttempt ? (
+                <div style={{ display: "grid", gap: 18 }}>
+                  <section style={{ ...builderCard, position: "sticky", top: 8, zIndex: 2 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+                      <div>
+                        <small style={{ color: "#a5a0b8" }}>EXAM IN PROGRESS</small>
+                        <h2 style={{ margin: "5px 0 0" }}>{selectedQuiz?.title}</h2>
+                      </div>
+                      <div style={{ fontSize: 25, fontWeight: 800, color: remainingSeconds < 60 ? "#fb7185" : "#c4b5fd", fontVariantNumeric: "tabular-nums" }}>
+                        <Clock3 size={19} style={{ verticalAlign: "-3px", marginRight: 7 }} />{formatTime(remainingSeconds)}
+                      </div>
+                    </div>
+                    <p style={{ color: "#a5a0b8", marginBottom: 0 }}>Answer every question, then submit before the timer ends. Leaving this tab may be recorded.</p>
+                  </section>
+
+                  {attemptQuestions.map((question, index) => {
+                    const questionId = question.id || question.question_id;
+                    const options = Array.isArray(question.options) ? question.options : [];
+                    return (
+                      <section key={questionId} style={builderCard}>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                          <h3 style={{ marginTop: 0 }}>Question {index + 1}</h3>
+                          <span className="status">{question.points || 1} mark{Number(question.points || 1) === 1 ? "" : "s"}</span>
+                        </div>
+                        <p style={{ fontSize: 17, lineHeight: 1.6 }}>{question.prompt}</p>
+                        <div style={{ display: "grid", gap: 10 }}>
+                          {options.map((option, optionIndex) => (
+                            <label key={optionIndex} style={{ display: "flex", alignItems: "center", gap: 12, padding: 14, borderRadius: 12, border: `1px solid ${answers[questionId] === option ? "#a78bfa" : "rgba(167,139,250,.2)"}`, background: answers[questionId] === option ? "rgba(139,92,246,.16)" : "#11101e", cursor: "pointer" }}>
+                              <input type="radio" name={`answer-${questionId}`} checked={answers[questionId] === option} onChange={() => setAnswers(current => ({ ...current, [questionId]: option }))} />
+                              <span>{String.fromCharCode(65 + optionIndex)}. {option}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+
+                  <section style={{ ...builderCard, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                    <div><strong>{Object.keys(answers).length} / {attemptQuestions.length}</strong><small style={{ display: "block", color: "#a5a0b8" }}>Questions answered · {violationCount} tab switch event(s) recorded</small></div>
+                    <button className="btn-primary" disabled={attemptBusy} onClick={() => submitQuizAttempt(false)}>
+                      {attemptBusy ? "Submitting..." : "Submit quiz"} <ChevronRight size={17} />
+                    </button>
+                  </section>
+                  {attemptError && <p className="auth-error" role="alert">{attemptError}</p>}
+                </div>
+
+              /* QUIZ RESULT */
+              ) : page === "Quiz Result" && attemptResult ? (
+                <section style={{ ...builderCard, textAlign: "center", padding: 34 }}>
+                  <div style={{ fontSize: 54 }}>🏆</div>
+                  <span className="welcome-tag">QUIZ COMPLETED</span>
+                  <h2 style={{ fontSize: 30 }}>{selectedQuiz?.title || "Your result"}</h2>
+                  <div style={{ fontSize: 54, fontWeight: 800, color: "#c4b5fd", margin: "20px 0 5px" }}>{Number(attemptResult.score || 0)} / {Number(attemptResult.max_score || 0)}</div>
+                  <h3 style={{ color: "#a78bfa", marginTop: 0 }}>{Number(attemptResult.percentage || 0).toFixed(1)}%</h3>
+                  <p style={{ color: "#a5a0b8" }}>{message || "Your result has been saved."}</p>
+                  <button className="btn-primary" onClick={() => { setActiveAttempt(null); setAttemptQuestions([]); setAnswers({}); setAttemptResult(null); setSelectedQuiz(null); setPage("My Quizzes"); setMessage(""); fetchQuizzes(); }}>
+                    Back to quizzes <ChevronRight size={17} />
+                  </button>
+                </section>
+
               /* QUIZ DETAILS */
               ) : page === "Quiz Details" && selectedQuiz ? (
                 <div style={{ display: "grid", gap: 18 }}>
@@ -1057,23 +1232,21 @@ export default function App() {
                       <div style={{ marginTop: 25 }}>
                         <button
                           className="btn-primary"
-                          onClick={() =>
-                            setMessage(
-                              "Quiz details are ready. The timed quiz attempt system is the next feature to build."
-                            )
-                          }
+                          onClick={startQuizAttempt}
+                          disabled={attemptBusy}
                         >
-                          Start quiz <ChevronRight size={17} />
+                          {attemptBusy ? "Starting quiz..." : "Start quiz"} <ChevronRight size={17} />
                         </button>
 
+                        {attemptError && (
+                          <p className="auth-error" style={{ marginTop: 14 }} role="alert">{attemptError}</p>
+                        )}
                         {message && (
-                          <p className="auth-success" style={{ marginTop: 14 }}>
-                            {message}
-                          </p>
+                          <p className="auth-success" style={{ marginTop: 14 }}>{message}</p>
                         )}
 
                         <p style={{ color: "#9993ad", marginTop: 14 }}>
-                          Your attempt will be recorded when the examination system is enabled.
+                          Your attempt will be recorded and timed when you start. Your attempt limit is enforced by the database.
                         </p>
                       </div>
                     ) : (

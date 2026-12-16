@@ -91,13 +91,10 @@ export default function App() {
   const [teacherQuestions, setTeacherQuestions] = useState([]);
   const [teacherQuestionsLoading, setTeacherQuestionsLoading] = useState(false);
   const [teacherQuestionsError, setTeacherQuestionsError] = useState("");
-<<<<<<< HEAD
-=======
   const [performanceRows, setPerformanceRows] = useState([]);
   const [leaderboardRows, setLeaderboardRows] = useState([]);
   const [performanceLoading, setPerformanceLoading] = useState(false);
   const [performanceError, setPerformanceError] = useState("");
->>>>>>> 3a3a890 (Add leaderboard and analytics features)
 
   const totalPoints = questions.reduce(
     (sum, question) => sum + (Number(question.points) || 0),

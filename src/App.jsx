@@ -2024,8 +2024,80 @@ export default function App() {
                     </section>
                   ))}
                 </div>
-              ) : page === "Achievements" ? (
-                <div className="empty-state"><Award size={32}/><h3>Achievements coming soon!</h3><p>Badges and milestones will be added after analytics.</p></div>
+              ) : page === "Achievements" ? (() => {
+                const completed = performanceRows.filter(row => row.submitted_at);
+                const average = completed.length
+                  ? completed.reduce((sum, row) => sum + Number(row.percentage || 0), 0) / completed.length
+                  : 0;
+                const perfectCount = completed.filter(row => Number(row.percentage) >= 100).length;
+                const definitions = [
+                  { id: "first", title: "First Steps", description: "Complete your first quiz.", icon: "🌱", target: 1, progress: completed.length, points: 10, unlocked: completed.length >= 1, progressLabel: `${Math.min(completed.length, 1)} / 1 quiz` },
+                  { id: "perfect", title: "Perfect Score", description: "Earn 100% in at least one quiz.", icon: "💯", target: 1, progress: perfectCount, points: 25, unlocked: perfectCount >= 1, progressLabel: `${Math.min(perfectCount, 1)} / 1 perfect score` },
+                  { id: "enthusiast", title: "Quiz Enthusiast", description: "Complete five quizzes.", icon: "🔥", target: 5, progress: completed.length, points: 30, unlocked: completed.length >= 5, progressLabel: `${Math.min(completed.length, 5)} / 5 quizzes` },
+                  { id: "achiever", title: "High Achiever", description: "Maintain an average score of 80% or higher.", icon: "🎯", target: 80, progress: average, points: 40, unlocked: completed.length > 0 && average >= 80, progressLabel: `${average.toFixed(1)}% / 80% average` },
+                  { id: "master", title: "Quiz Master", description: "Complete ten quizzes.", icon: "👑", target: 10, progress: completed.length, points: 75, unlocked: completed.length >= 10, progressLabel: `${Math.min(completed.length, 10)} / 10 quizzes` }
+                ];
+                const earned = definitions.filter(item => item.unlocked);
+                const rewardPoints = earned.reduce((sum, item) => sum + item.points, 0);
+                return (
+                  <div style={{ display: "grid", gap: 16 }}>
+                    <section style={{ ...builderCard, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+                      <div>
+                        <span className="welcome-tag"><Award size={14}/> YOUR MILESTONES</span>
+                        <h2 style={{ margin: "10px 0 5px" }}>Your achievements</h2>
+                        <p style={{ color: "#a5a0b8", margin: 0 }}>Every completed quiz brings you closer to a new badge.</p>
+                      </div>
+                      <div style={{ textAlign: "center", padding: "14px 22px", borderRadius: 14, background: "rgba(139,92,246,.13)", border: "1px solid rgba(167,139,250,.25)" }}>
+                        <div style={{ fontSize: 30 }}>🏆</div>
+                        <strong style={{ fontSize: 25, color: "#c4b5fd" }}>{rewardPoints} XP</strong>
+                        <small style={{ display: "block", color: "#a5a0b8" }}>Reward points</small>
+                      </div>
+                    </section>
+
+                    {performanceLoading ? (
+                      <section style={builderCard}>Loading your achievements...</section>
+                    ) : performanceError ? (
+                      <section style={builderCard}><p className="auth-error">{performanceError}</p><button className="btn-outline" onClick={loadPerformanceData}><RefreshCw size={14}/> Try again</button></section>
+                    ) : (
+                      <>
+                        <div className="stats-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(145px,1fr))" }}>
+                          <Stat icon={<Award/>} label="Badges unlocked" value={`${earned.length}/${definitions.length}`}/>
+                          <Stat icon={<BookOpen/>} label="Quizzes completed" value={completed.length}/>
+                          <Stat icon={<Trophy/>} label="Perfect scores" value={perfectCount}/>
+                          <Stat icon={<Activity/>} label="Average score" value={`${average.toFixed(1)}%`}/>
+                        </div>
+                        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(235px,1fr))", gap: 14 }}>
+                          {definitions.map(item => {
+                            const percent = item.id === "achiever"
+                              ? Math.min(100, (average / item.target) * 100)
+                              : Math.min(100, (item.progress / item.target) * 100);
+                            return (
+                              <section key={item.id} style={{ ...builderCard, opacity: item.unlocked ? 1 : 0.78, borderColor: item.unlocked ? "rgba(167,139,250,.55)" : "rgba(167,139,250,.18)" }}>
+                                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
+                                  <div style={{ fontSize: 38, filter: item.unlocked ? "none" : "grayscale(1)" }}>{item.icon}</div>
+                                  <span className="status" style={{ color: item.unlocked ? "#34d399" : "#a5a0b8" }}>{item.unlocked ? "Unlocked" : "Locked"}</span>
+                                </div>
+                                <h3 style={{ margin: "12px 0 5px" }}>{item.title}</h3>
+                                <p style={{ color: "#a5a0b8", minHeight: 42, margin: "0 0 14px" }}>{item.description}</p>
+                                <div style={{ height: 8, borderRadius: 99, background: "#0e0d18", overflow: "hidden", marginBottom: 8 }}>
+                                  <div style={{ height: "100%", width: `${percent}%`, borderRadius: 99, background: item.unlocked ? "#34d399" : "linear-gradient(90deg,#8b5cf6,#c4b5fd)", transition: "width .25s ease" }}/>
+                                </div>
+                                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, color: "#a5a0b8", fontSize: 12 }}>
+                                  <span>{item.progressLabel}</span><strong style={{ color: "#c4b5fd" }}>+{item.points} XP</strong>
+                                </div>
+                              </section>
+                            );
+                          })}
+                        </div>
+                        <section style={{ ...builderCard, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                          <div><strong>Keep learning, keep unlocking.</strong><p style={{ color: "#a5a0b8", margin: "5px 0 0" }}>Your badges update automatically when new quiz results are submitted.</p></div>
+                          <button className="btn-outline" onClick={loadPerformanceData}><RefreshCw size={14}/> Refresh achievements</button>
+                        </section>
+                      </>
+                    )}
+                  </div>
+                );
+              })() : (
 
               /* QUIZ LIST */
               ) : quizzes.length === 0 ? (

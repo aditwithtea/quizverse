@@ -864,7 +864,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (user && ["Leaderboard", "Analytics", "Results History"].includes(page)) {
+    if (user && ["Leaderboard", "Analytics", "Results History", "Achievements"].includes(page)) {
       loadPerformanceData();
     }
   }, [user, role, page, quizzes]);
@@ -2097,10 +2097,8 @@ export default function App() {
                     )}
                   </div>
                 );
-              })() : (
-
+              })() : quizzes.length === 0 ? (
               /* QUIZ LIST */
-              ) : quizzes.length === 0 ? (
                 <div className="empty-state">
                   <BookOpen size={32} />
                   <h3>No quizzes yet</h3>

@@ -91,6 +91,13 @@ export default function App() {
   const [teacherQuestions, setTeacherQuestions] = useState([]);
   const [teacherQuestionsLoading, setTeacherQuestionsLoading] = useState(false);
   const [teacherQuestionsError, setTeacherQuestionsError] = useState("");
+<<<<<<< HEAD
+=======
+  const [performanceRows, setPerformanceRows] = useState([]);
+  const [leaderboardRows, setLeaderboardRows] = useState([]);
+  const [performanceLoading, setPerformanceLoading] = useState(false);
+  const [performanceError, setPerformanceError] = useState("");
+>>>>>>> 3a3a890 (Add leaderboard and analytics features)
 
   const totalPoints = questions.reduce(
     (sum, question) => sum + (Number(question.points) || 0),
@@ -802,6 +809,69 @@ export default function App() {
     return `${mins}:${secs}`;
   }
 
+  // PERFORMANCE, RESULTS HISTORY AND LEADERBOARD
+  async function loadPerformanceData() {
+    if (!user || !supabase) return;
+    setPerformanceLoading(true);
+    setPerformanceError("");
+    try {
+      if (page === "Leaderboard") {
+        const { data, error } = await supabase.rpc("get_quizverse_leaderboard", { p_limit: 50 });
+        if (error) throw error;
+        setLeaderboardRows(data || []);
+        return;
+      }
+
+      let attemptQuery = supabase
+        .from("attempts")
+        .select("id, quiz_id, student_id, score, max_score, status, started_at, submitted_at")
+        .order("submitted_at", { ascending: false });
+
+      if (role === "student") {
+        attemptQuery = attemptQuery.eq("student_id", user.id);
+      } else {
+        const ownedQuizIds = quizzes.map(quiz => quiz.id);
+        if (!ownedQuizIds.length) {
+          setPerformanceRows([]);
+          return;
+        }
+        attemptQuery = attemptQuery.in("quiz_id", ownedQuizIds);
+      }
+
+      const { data: attempts, error: attemptError } = await attemptQuery;
+      if (attemptError) throw attemptError;
+      const rows = attempts || [];
+      const quizIds = [...new Set(rows.map(row => row.quiz_id).filter(Boolean))];
+      const studentIds = [...new Set(rows.map(row => row.student_id).filter(Boolean))];
+
+      const [{ data: quizData, error: quizError }, { data: profileData, error: profileError }] = await Promise.all([
+        quizIds.length ? supabase.from("quizzes").select("id, title, subject, teacher_id").in("id", quizIds) : Promise.resolve({ data: [], error: null }),
+        role === "teacher" && studentIds.length ? supabase.from("profiles").select("id, full_name").in("id", studentIds) : Promise.resolve({ data: [], error: null })
+      ]);
+      if (quizError) throw quizError;
+      const quizMap = new Map((quizData || []).map(item => [item.id, item]));
+      const profileMap = new Map((profileData || []).map(item => [item.id, item]));
+      setPerformanceRows(rows.map(row => ({
+        ...row,
+        quiz_title: quizMap.get(row.quiz_id)?.title || "Quiz",
+        subject: quizMap.get(row.quiz_id)?.subject || "General",
+        student_name: profileMap.get(row.student_id)?.full_name || "Student",
+        percentage: Number(row.max_score) > 0 ? (Number(row.score || 0) / Number(row.max_score)) * 100 : 0
+      })));
+    } catch (err) {
+      console.error("Performance data error:", err);
+      setPerformanceError(err.message || "Could not load performance data.");
+    } finally {
+      setPerformanceLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (user && ["Leaderboard", "Analytics", "Results History"].includes(page)) {
+      loadPerformanceData();
+    }
+  }, [user, role, page, quizzes]);
+
   // OPEN SELECTED QUIZ
   function openQuiz(quiz) {
     setSelectedQuiz(quiz);
@@ -813,6 +883,7 @@ export default function App() {
     { name: "My Quizzes", icon: BookOpen },
     { name: "Leaderboard", icon: Trophy },
     { name: "Analytics", icon: BarChart3 },
+    { name: "Results History", icon: Clock3 },
     { name: "Achievements", icon: Award }
   ];
 
@@ -1297,12 +1368,20 @@ export default function App() {
 
               {/* LEADERBOARD */}
               {page === "Leaderboard" ? (
-                <div className="empty-state">
-                  <Trophy size={32} />
-                  <h3>Leaderboard coming soon!</h3>
-                  <p>
-                    Student rankings will appear here once quiz results are available.
-                  </p>
+                <div style={{ display: "grid", gap: 14 }}>
+                  <section style={builderCard}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+                      <div><h2 style={{ margin: 0 }}>🏆 QuizVerse Leaderboard</h2><p style={{ color: "#a5a0b8", marginBottom: 0 }}>Ranked by average percentage across submitted quizzes.</p></div>
+                      <button className="btn-outline" onClick={loadPerformanceData}><RefreshCw size={14} /> Refresh</button>
+                    </div>
+                  </section>
+                  {performanceLoading ? <p>Loading leaderboard...</p> : performanceError ? <p className="auth-error">{performanceError}</p> : leaderboardRows.length === 0 ? <div className="empty-state"><Trophy size={32}/><h3>No rankings yet</h3><p>Complete and submit a quiz to appear here.</p></div> : leaderboardRows.map((row, index) => (
+                    <section key={`${row.rank}-${row.student_name}`} style={{ ...builderCard, display: "grid", gridTemplateColumns: "54px 1fr auto", alignItems: "center", gap: 12 }}>
+                      <div style={{ fontSize: 24, fontWeight: 800, color: index < 3 ? "#fbbf24" : "#c4b5fd" }}>#{row.rank}</div>
+                      <div><strong>{row.student_name}</strong><small style={{ display: "block", color: "#a5a0b8" }}>{row.quizzes_completed} quizzes completed</small></div>
+                      <strong style={{ color: "#c4b5fd", fontSize: 18 }}>{Number(row.average_percentage || 0).toFixed(1)}%</strong>
+                    </section>
+                  ))}
                 </div>
 
               /* ACTIVE QUIZ ATTEMPT */
@@ -1912,12 +1991,44 @@ export default function App() {
                 </div>
 
               /* ANALYTICS AND ACHIEVEMENTS */
-              ) : page === "Analytics" || page === "Achievements" ? (
-                <div className="empty-state">
-                  <BarChart3 size={32} />
-                  <h3>{page} coming soon!</h3>
-                  <p>Your performance data will appear here.</p>
+              ) : page === "Analytics" ? (
+                <div style={{ display: "grid", gap: 16 }}>
+                  {performanceLoading ? <p>Loading analytics...</p> : performanceError ? <p className="auth-error">{performanceError}</p> : (() => {
+                    const completed = performanceRows.filter(row => row.submitted_at);
+                    const average = completed.length ? completed.reduce((sum, row) => sum + row.percentage, 0) / completed.length : 0;
+                    const best = completed.length ? Math.max(...completed.map(row => row.percentage)) : 0;
+                    const totalScore = completed.reduce((sum, row) => sum + Number(row.score || 0), 0);
+                    const maxScore = completed.reduce((sum, row) => sum + Number(row.max_score || 0), 0);
+                    return <>
+                      <div className="stats-grid" style={{ gridTemplateColumns: "repeat(auto-fit,minmax(150px,1fr))" }}>
+                        <Stat icon={<BookOpen/>} label={role === "teacher" ? "Attempts received" : "Quizzes completed"} value={completed.length}/>
+                        <Stat icon={<Activity/>} label="Average score" value={`${average.toFixed(1)}%`}/>
+                        <Stat icon={<Trophy/>} label="Best score" value={`${best.toFixed(1)}%`}/>
+                        <Stat icon={<Award/>} label="Points earned" value={`${totalScore}/${maxScore}`}/>
+                      </div>
+                      <section style={builderCard}>
+                        <h3 style={{ marginTop: 0 }}>{role === "teacher" ? "Quiz performance" : "Your recent performance"}</h3>
+                        {completed.length === 0 ? <p style={{ color: "#a5a0b8" }}>No submitted quiz results yet.</p> : completed.slice(0, 10).map(row => (
+                          <div key={row.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "13px 0", borderBottom: "1px solid rgba(167,139,250,.14)" }}>
+                            <div><strong>{row.quiz_title}</strong><small style={{ display: "block", color: "#a5a0b8" }}>{role === "teacher" ? row.student_name : row.subject} · {row.submitted_at ? new Date(row.submitted_at).toLocaleDateString() : "In progress"}</small></div>
+                            <strong style={{ color: "#c4b5fd" }}>{Number(row.score || 0)}/{Number(row.max_score || 0)} ({row.percentage.toFixed(1)}%)</strong>
+                          </div>
+                        ))}
+                      </section>
+                    </>;
+                  })()}
                 </div>
+              ) : page === "Results History" ? (
+                <div style={{ display: "grid", gap: 12 }}>
+                  {performanceLoading ? <p>Loading results history...</p> : performanceError ? <p className="auth-error">{performanceError}</p> : performanceRows.filter(row => row.submitted_at).length === 0 ? <div className="empty-state"><Clock3 size={32}/><h3>No results yet</h3><p>Your submitted quiz results will appear here.</p></div> : performanceRows.filter(row => row.submitted_at).map(row => (
+                    <section key={row.id} style={{ ...builderCard, display: "flex", justifyContent: "space-between", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
+                      <div><strong>{row.quiz_title}</strong><small style={{ display: "block", color: "#a5a0b8" }}>{row.subject} · {new Date(row.submitted_at).toLocaleString()}</small></div>
+                      <div style={{ textAlign: "right" }}><strong style={{ color: "#c4b5fd", fontSize: 19 }}>{Number(row.score || 0)}/{Number(row.max_score || 0)}</strong><small style={{ display: "block", color: "#a5a0b8" }}>{row.percentage.toFixed(1)}%</small></div>
+                    </section>
+                  ))}
+                </div>
+              ) : page === "Achievements" ? (
+                <div className="empty-state"><Award size={32}/><h3>Achievements coming soon!</h3><p>Badges and milestones will be added after analytics.</p></div>
 
               /* QUIZ LIST */
               ) : quizzes.length === 0 ? (

@@ -87,6 +87,10 @@ export default function App() {
   const [builderBusy, setBuilderBusy] = useState(false);
   const [builderError, setBuilderError] = useState("");
   const [builderMessage, setBuilderMessage] = useState("");
+  const [editingQuizId, setEditingQuizId] = useState(null);
+  const [teacherQuestions, setTeacherQuestions] = useState([]);
+  const [teacherQuestionsLoading, setTeacherQuestionsLoading] = useState(false);
+  const [teacherQuestionsError, setTeacherQuestionsError] = useState("");
 
   const totalPoints = questions.reduce(
     (sum, question) => sum + (Number(question.points) || 0),
@@ -94,6 +98,7 @@ export default function App() {
   );
 
   function resetBuilder() {
+    setEditingQuizId(null);
     setQuizForm({
       title: "",
       subject: "",
@@ -215,6 +220,134 @@ export default function App() {
     setQuizzes(data || []);
   }
 
+  async function loadTeacherQuestions(quiz) {
+    if (role !== "teacher" || !quiz?.id) return;
+    setTeacherQuestionsLoading(true);
+    setTeacherQuestionsError("");
+    setSelectedQuiz(quiz);
+    try {
+      const { data: questionRows, error: questionError } = await supabase
+        .from("questions")
+        .select("id, prompt, options, points, position")
+        .eq("quiz_id", quiz.id)
+        .order("position", { ascending: true });
+      if (questionError) throw questionError;
+
+      const ids = (questionRows || []).map(question => question.id);
+      let keyRows = [];
+      if (ids.length) {
+        const { data, error } = await supabase
+          .from("quiz_answer_keys")
+          .select("question_id, correct_option, explanation")
+          .in("question_id", ids);
+        if (error) throw error;
+        keyRows = data || [];
+      }
+      const keysById = Object.fromEntries(
+        keyRows.map(item => [item.question_id, item])
+      );
+      setTeacherQuestions((questionRows || []).map(question => ({
+        ...question,
+        answerKey: keysById[question.id] || null
+      })));
+      setPage("Quiz Questions");
+    } catch (err) {
+      setTeacherQuestionsError(err.message || "Could not load quiz questions.");
+    } finally {
+      setTeacherQuestionsLoading(false);
+    }
+  }
+
+  async function loadQuizForEditing(quiz) {
+    if (role !== "teacher" || !quiz?.id) return;
+    setBuilderError("");
+    setBuilderMessage("");
+    setBuilderBusy(true);
+    try {
+      const { data: questionRows, error: questionError } = await supabase
+        .from("questions")
+        .select("id, prompt, options, points, position")
+        .eq("quiz_id", quiz.id)
+        .order("position", { ascending: true });
+      if (questionError) throw questionError;
+
+      const ids = (questionRows || []).map(question => question.id);
+      let keyRows = [];
+      if (ids.length) {
+        const { data, error } = await supabase
+          .from("quiz_answer_keys")
+          .select("question_id, correct_option, explanation")
+          .in("question_id", ids);
+        if (error) throw error;
+        keyRows = data || [];
+      }
+      const keyById = Object.fromEntries(
+        keyRows.map(item => [item.question_id, item])
+      );
+
+      setQuizForm({
+        title: quiz.title || "",
+        subject: quiz.subject || "",
+        description: quiz.description || "",
+        duration_minutes: quiz.duration_minutes || 30,
+        starts_at: quiz.starts_at ? new Date(quiz.starts_at).toISOString().slice(0, 16) : "",
+        ends_at: quiz.ends_at ? new Date(quiz.ends_at).toISOString().slice(0, 16) : "",
+        max_attempts: quiz.max_attempts || 1,
+        shuffle_questions: Boolean(quiz.shuffle_questions)
+      });
+      setQuestions((questionRows || []).map(question => {
+        const options = Array.isArray(question.options) ? question.options : ["", "", "", ""];
+        const key = keyById[question.id];
+        return {
+          id: crypto.randomUUID(),
+          dbId: question.id,
+          prompt: question.prompt || "",
+          options: [...options],
+          correctIndex: Math.max(0, options.indexOf(key?.correct_option)),
+          points: question.points || 1,
+          explanation: key?.explanation || ""
+        };
+      }));
+      if (!questionRows?.length) setQuestions([blankQuestion()]);
+      setEditingQuizId(quiz.id);
+      setBuilderError("");
+      setBuilderMessage("");
+      setPage("Create Quiz");
+    } catch (err) {
+      setBuilderError(err.message || "Could not load this quiz for editing.");
+      setPage("Create Quiz");
+    } finally {
+      setBuilderBusy(false);
+    }
+  }
+
+  async function deleteTeacherQuestion(questionId) {
+    if (!window.confirm("Delete this question? This cannot be undone.")) return;
+    try {
+      const { error } = await supabase
+        .from("questions")
+        .delete()
+        .eq("id", questionId);
+      if (error) throw error;
+      setTeacherQuestions(current => current.filter(question => question.id !== questionId));
+    } catch (err) {
+      setTeacherQuestionsError(err.message || "Could not delete the question.");
+    }
+  }
+
+  async function deleteTeacherQuiz(quiz) {
+    if (!window.confirm(`Delete "${quiz.title}" and all its questions? This cannot be undone.`)) return;
+    try {
+      const { error } = await supabase.from("quizzes").delete().eq("id", quiz.id);
+      if (error) throw error;
+      setSelectedQuiz(null);
+      await fetchQuizzes();
+      setPage("My Quizzes");
+    } catch (err) {
+      setAttemptError(err.message || "Could not delete this quiz.");
+    }
+  }
+
   async function saveQuiz(status) {
     setBuilderError("");
     setBuilderMessage("");
@@ -236,6 +369,77 @@ export default function App() {
     let createdQuizId = null;
 
     try {
+      if (editingQuizId) {
+        const { error: updateQuizError } = await supabase
+          .from("quizzes")
+          .update({
+            title: quizForm.title.trim(),
+            subject: quizForm.subject.trim(),
+            description: quizForm.description.trim() || null,
+            duration_minutes: Number(quizForm.duration_minutes),
+            total_points: totalPoints,
+            status,
+            starts_at: quizForm.starts_at ? new Date(quizForm.starts_at).toISOString() : null,
+            ends_at: quizForm.ends_at ? new Date(quizForm.ends_at).toISOString() : null,
+            max_attempts: Number(quizForm.max_attempts),
+            shuffle_questions: quizForm.shuffle_questions
+          })
+          .eq("id", editingQuizId);
+        if (updateQuizError) throw updateQuizError;
+
+        const { data: existingRows, error: existingError } = await supabase
+          .from("questions")
+          .select("id")
+          .eq("quiz_id", editingQuizId);
+        if (existingError) throw existingError;
+
+        const retainedIds = [];
+        for (let index = 0; index < questions.length; index++) {
+          const question = questions[index];
+          const row = {
+            quiz_id: editingQuizId,
+            prompt: question.prompt.trim(),
+            question_type: "mcq",
+            options: question.options.map(option => option.trim()),
+            points: Number(question.points),
+            position: index + 1
+          };
+          let questionId = question.dbId;
+          if (questionId) {
+            const { error } = await supabase.from("questions").update(row).eq("id", questionId);
+            if (error) throw error;
+          } else {
+            const { data, error } = await supabase.from("questions").insert(row).select("id").single();
+            if (error) throw error;
+            questionId = data.id;
+          }
+          retainedIds.push(questionId);
+          const answerKey = {
+            question_id: questionId,
+            correct_option: question.options[question.correctIndex].trim(),
+            explanation: question.explanation.trim() || null
+          };
+          const { error: keyError } = await supabase
+            .from("quiz_answer_keys")
+            .upsert(answerKey, { onConflict: "question_id" });
+          if (keyError) throw keyError;
+        }
+
+        const removedIds = (existingRows || [])
+          .map(row => row.id)
+          .filter(id => !retainedIds.includes(id));
+        if (removedIds.length) {
+          const { error } = await supabase.from("questions").delete().in("id", removedIds);
+          if (error) throw error;
+        }
+
+        setBuilderMessage("Quiz updated successfully.");
+        setEditingQuizId(null);
+        await fetchQuizzes();
+        setPage("My Quizzes");
+        return;
+      }
+
       const { data: quiz, error: quizError } = await supabase
         .from("quizzes")
         .insert({
@@ -1250,11 +1454,76 @@ export default function App() {
                         </p>
                       </div>
                     ) : (
-                      <p style={{ color: "#a5a0b8", marginTop: 20 }}>
-                        Teacher preview of this quiz.
-                      </p>
+                      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 20 }}>
+                        <button className="btn-primary" onClick={() => loadTeacherQuestions(selectedQuiz)}>
+                          <BookOpen size={16} /> View questions & answers
+                        </button>
+                        <button className="btn-outline" onClick={() => loadQuizForEditing(selectedQuiz)}>
+                          <Save size={16} /> Edit quiz
+                        </button>
+                        <button className="btn-outline" onClick={() => deleteTeacherQuiz(selectedQuiz)}>
+                          <Trash2 size={16} /> Delete quiz
+                        </button>
+                      </div>
                     )}
                   </section>
+                </div>
+
+              /* TEACHER QUESTION VIEW */
+              ) : page === "Quiz Questions" && role === "teacher" ? (
+                <div style={{ display: "grid", gap: 16 }}>
+                  <button className="btn-outline" onClick={() => setPage("Quiz Details")} style={{ justifySelf: "start" }}>
+                    <ArrowLeft size={16} /> Back to quiz
+                  </button>
+                  <section style={builderCard}>
+                    <h2 style={{ marginTop: 0 }}>{selectedQuiz?.title || "Quiz questions"}</h2>
+                    <p style={{ color: "#a5a0b8" }}>Teacher-only view. Correct answers and explanations are not shown to students.</p>
+                  </section>
+                  {teacherQuestionsLoading ? (
+                    <section style={builderCard}>Loading questions...</section>
+                  ) : teacherQuestionsError ? (
+                    <p className="auth-error" role="alert">{teacherQuestionsError}</p>
+                  ) : teacherQuestions.length === 0 ? (
+                    <section style={builderCard}>No questions found for this quiz.</section>
+                  ) : teacherQuestions.map((question, index) => {
+                    const options = Array.isArray(question.options) ? question.options : [];
+                    return (
+                      <section key={question.id} style={builderCard}>
+                        <div style={{ display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+                          <h3 style={{ marginTop: 0 }}>Question {index + 1}</h3>
+                          <span className="status">{question.points || 1} mark(s)</span>
+                        </div>
+                        <p style={{ fontSize: 17, lineHeight: 1.6 }}>{question.prompt}</p>
+                        <div style={{ display: "grid", gap: 9 }}>
+                          {options.map((option, optionIndex) => {
+                            const correct = question.answerKey?.correct_option === option;
+                            return (
+                              <div key={optionIndex} style={{
+                                padding: 12, borderRadius: 10,
+                                border: `1px solid ${correct ? "#34d399" : "rgba(167,139,250,.18)"}`,
+                                background: correct ? "rgba(52,211,153,.10)" : "#11101e"
+                              }}>
+                                {String.fromCharCode(65 + optionIndex)}. {option}
+                                {correct && <strong style={{ color: "#34d399", marginLeft: 8 }}>✓ Correct answer</strong>}
+                              </div>
+                            );
+                          })}
+                        </div>
+                        <div style={{ marginTop: 14, padding: 13, borderRadius: 10, background: "#11101e" }}>
+                          <strong style={{ color: "#c4b5fd" }}>Explanation</strong>
+                          <p style={{ marginBottom: 0, color: "#d6d3e1" }}>{question.answerKey?.explanation || "No explanation added."}</p>
+                        </div>
+                        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 14 }}>
+                          <button className="btn-outline" onClick={() => deleteTeacherQuestion(question.id)}>
+                            <Trash2 size={15} /> Delete question
+                          </button>
+                        </div>
+                      </section>
+                    );
+                  })}
+                  <button className="btn-primary" onClick={() => loadQuizForEditing(selectedQuiz)}>
+                    <Save size={16} /> Edit all questions
+                  </button>
                 </div>
 
               /* TEACHER QUIZ BUILDER */
@@ -1262,13 +1531,13 @@ export default function App() {
                 <div style={{ display: "grid", gap: 18, maxWidth: 1000 }}>
                   <button
                     className="btn-outline"
-                    onClick={() => setPage("Overview")}
+                    onClick={() => setPage(editingQuizId ? "Quiz Details" : "Overview")}
                   >
                     <ArrowLeft size={16} /> Back to dashboard
                   </button>
 
                   <section style={builderCard}>
-                    <h2 style={{ marginTop: 0 }}>Create a quiz</h2>
+                    <h2 style={{ marginTop: 0 }}>{editingQuizId ? "Edit quiz" : "Create a quiz"}</h2>
                     <p style={{ color: "#a5a0b8" }}>
                       Set quiz details, timing and attempt rules.
                     </p>
@@ -1620,7 +1889,7 @@ export default function App() {
                         onClick={() => saveQuiz("published")}
                       >
                         <Send size={16} />
-                        {builderBusy ? "Saving..." : "Publish quiz"}
+                        {builderBusy ? "Saving..." : editingQuizId ? "Update & publish" : "Publish quiz"}
                       </button>
                     </div>
                   </section>
